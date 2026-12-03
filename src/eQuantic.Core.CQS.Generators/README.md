@@ -10,31 +10,31 @@ Source generators for eQuantic.Core.CQS - Auto-registration of handlers and comp
 dotnet add package eQuantic.Core.CQS.Generators
 ```
 
-## Features
+## Handler registration
 
-### Auto Handler Registration (Coming Soon)
+The generator writes `AddGeneratedCQSHandlers()` for the project it is added to, in the namespace
+`<assembly name, dots and dashes as underscores>.Generated`. It registers every handler the project
+declares (commands, commands with a result, queries, paged queries, stream queries and notifications),
+each through `AddCQSCommandHandler` and its siblings, which also register the dispatch the mediator
+uses without reflection. A host published with Native AOT registers its handlers this way:
 
-Automatically generates handler registration code at compile time.
+```csharp
+using MyApp_Application.Generated;
 
-### Compile-Time Validation (Coming Soon)
+services.AddCQSCore()
+    .AddGeneratedCQSHandlers();
+```
 
-Validates that all commands and queries have corresponding handlers.
+A handler is left out when generated code could not name it: an abstract or generic class, a class
+nested in a generic one, or a class (or its request or result) that is private, protected or local to
+its file. A partial class is registered once. Where the project references only
+`eQuantic.Core.CQS.Abstractions`, each handler is registered on its own, without the dispatch.
 
-## Current Status
+The generator needs a compiler from the .NET 10 SDK or later.
 
-🚧 **Under Development**
+## Analyzer
 
-This package is being actively developed. Current features:
-
-- Basic source generator infrastructure
-- Roslyn analyzer framework
-
-## Roadmap
-
-- [ ] Auto-generate `AddCQS()` registration
-- [ ] Validate handler existence at compile time
-- [ ] Generate handler stubs from commands/queries
-- [ ] Performance optimizations with compiled expressions
+`ECQS001` (Info) suggests sealing a handler class, so the JIT can devirtualize its calls.
 
 ## License
 

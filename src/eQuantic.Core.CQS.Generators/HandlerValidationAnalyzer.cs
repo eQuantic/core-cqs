@@ -67,15 +67,7 @@ public class HandlerValidationAnalyzer : DiagnosticAnalyzer
             return;
 
         // Check if this class implements any CQS handler interface
-        var isHandler = namedTypeSymbol.AllInterfaces.Any(i =>
-        {
-            var fullName = i.OriginalDefinition.ToDisplayString();
-            return fullName.StartsWith("eQuantic.Core.CQS.Handlers.ICommandHandler") ||
-                   fullName.StartsWith("eQuantic.Core.CQS.Handlers.IQueryHandler") ||
-                   fullName.StartsWith("eQuantic.Core.CQS.Handlers.IPagedQueryHandler") ||
-                   fullName.StartsWith("eQuantic.Core.CQS.Notifications.INotificationHandler") ||
-                   fullName.StartsWith("eQuantic.Core.CQS.Streaming.IStreamQueryHandler");
-        });
+        var isHandler = namedTypeSymbol.AllInterfaces.Any(i => HandlerInterfaces.KindOf(i) is not null);
 
         if (!isHandler)
             return;

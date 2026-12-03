@@ -7,133 +7,179 @@ using Microsoft.CodeAnalysis.Text;
 namespace eQuantic.Core.CQS.Generators;
 
 /// <summary>
-/// Source generator that creates extension methods for registering CQS handlers
+/// Writes <c>AddGeneratedCQSHandlers()</c>, which registers every handler the compilation declares. Where
+/// the compilation references eQuantic.Core.CQS 3.1 or later, each handler is registered through
+/// <c>AddCQSCommandHandler</c> and its siblings, which also register the dispatch the mediator uses
+/// without reflection, so the host can be published with Native AOT. Otherwise each handler is
+/// registered on its own, as assembly scanning would.
 /// </summary>
+/// <remarks>
+/// A handler is left out when generated code could not name it: an abstract or generic class, a class
+/// nested in a generic one, or a class (or a request or result type) that is private, protected or local
+/// to its file. Assembly scanning would register an abstract or open generic class no better.
+/// </remarks>
 [Generator]
 public class HandlerRegistrationGenerator : IIncrementalGenerator
 {
-    private const string CommandHandlerInterface = "eQuantic.Core.CQS.Handlers.ICommandHandler";
-    private const string QueryHandlerInterface = "eQuantic.Core.CQS.Handlers.IQueryHandler";
-    private const string PagedQueryHandlerInterface = "eQuantic.Core.CQS.Handlers.IPagedQueryHandler";
-    private const string NotificationHandlerInterface = "eQuantic.Core.CQS.Notifications.INotificationHandler";
-    private const string StreamQueryHandlerInterface = "eQuantic.Core.CQS.Streaming.IStreamQueryHandler";
+    private const string DispatchApiType = "eQuantic.Core.CQS.Extensions.ServiceCollectionExtensions";
+    private const string DispatchApiMember = "AddCQSQueryHandler";
+
+    private static readonly SymbolDisplayFormat TypeFormat =
+        SymbolDisplayFormat.FullyQualifiedFormat.AddMiscellaneousOptions(
+            SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
 
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
-        // Find all classes that implement handler interfaces
-        var handlerDeclarations = context.SyntaxProvider
+        var handlers = context.SyntaxProvider
             .CreateSyntaxProvider(
-                predicate: static (node, _) => IsSyntaxTargetForGeneration(node),
-                transform: static (ctx, _) => GetSemanticTargetForGeneration(ctx))
-            .Where(static m => m is not null);
+                predicate: static (node, _) =>
+                    node is ClassDeclarationSyntax { BaseList: not null } or RecordDeclarationSyntax { BaseList: not null },
+                transform: static (ctx, ct) => ToHandler(ctx, ct))
+            .Where(static h => h is not null)
+            .Select(static (h, _) => h!);
 
-        // Combine with compilation
-        var compilationAndHandlers = context.CompilationProvider
-            .Combine(handlerDeclarations.Collect());
+        var target = context.CompilationProvider.Select(static (compilation, _) => new Target(
+            SafeNamespace(compilation.AssemblyName ?? "Generated"),
+            HasDispatchApi(compilation)));
 
-        // Generate source
-        context.RegisterSourceOutput(compilationAndHandlers,
-            static (spc, source) => Execute(source.Left, source.Right!, spc));
+        context.RegisterSourceOutput(
+            target.Combine(handlers.Collect()),
+            static (spc, source) => Execute(spc, source.Left, source.Right));
     }
 
-    private static bool IsSyntaxTargetForGeneration(SyntaxNode node)
+    private static Handler? ToHandler(GeneratorSyntaxContext context, CancellationToken cancellationToken)
     {
-        return node is ClassDeclarationSyntax { BaseList: not null };
-    }
-
-    private static HandlerInfo? GetSemanticTargetForGeneration(GeneratorSyntaxContext context)
-    {
-        var classDeclaration = (ClassDeclarationSyntax)context.Node;
-        var semanticModel = context.SemanticModel;
-
-        if (semanticModel.GetDeclaredSymbol(classDeclaration) is not INamedTypeSymbol classSymbol)
+        if (context.SemanticModel.GetDeclaredSymbol(context.Node, cancellationToken) is not INamedTypeSymbol symbol)
             return null;
 
-        // Skip abstract classes
-        if (classSymbol.IsAbstract)
+        if (symbol.TypeKind != TypeKind.Class || symbol.IsAbstract || symbol.IsStatic || symbol.IsGenericType)
             return null;
 
-        var handlers = new List<(string InterfaceType, string[] TypeArgs)>();
+        if (!IsNameable(symbol))
+            return null;
 
-        foreach (var @interface in classSymbol.AllInterfaces)
+        var registrations = ImmutableArray.CreateBuilder<Registration>();
+
+        foreach (var @interface in symbol.AllInterfaces)
         {
-            var fullName = @interface.OriginalDefinition.ToDisplayString();
+            if (HandlerInterfaces.KindOf(@interface) is not { } kind)
+                continue;
 
-            if (fullName.StartsWith(CommandHandlerInterface) ||
-                fullName.StartsWith(QueryHandlerInterface) ||
-                fullName.StartsWith(PagedQueryHandlerInterface) ||
-                fullName.StartsWith(NotificationHandlerInterface) ||
-                fullName.StartsWith(StreamQueryHandlerInterface))
-            {
-                var typeArgs = @interface.TypeArguments
-                    .Select(t => t.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))
-                    .ToArray();
+            var arguments = @interface.TypeArguments;
+            if (arguments.Any(argument => !IsNameable(argument)))
+                continue;
 
-                handlers.Add((@interface.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), typeArgs));
-            }
+            registrations.Add(new Registration(
+                kind,
+                arguments[0].ToDisplayString(TypeFormat),
+                arguments.Length > 1 ? arguments[1].ToDisplayString(TypeFormat) : null));
         }
 
-        if (handlers.Count == 0)
+        if (registrations.Count == 0)
             return null;
 
-        return new HandlerInfo(
-            classSymbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
-            classSymbol.ContainingNamespace.ToDisplayString(),
-            handlers);
+        return new Handler(
+            symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+            new EquatableArray<Registration>(registrations.ToImmutable()));
     }
 
-    private static void Execute(
-        Compilation compilation,
-        ImmutableArray<HandlerInfo?> handlers,
-        SourceProductionContext context)
+    /// <summary>
+    /// Whether code generated in the same assembly can name the type.
+    /// </summary>
+    private static bool IsNameable(ITypeSymbol type)
     {
-        var validHandlers = handlers
-            .Where(h => h is not null)
-            .Cast<HandlerInfo>()
-            .ToList();
+        switch (type)
+        {
+            case ITypeParameterSymbol:
+            case IPointerTypeSymbol:
+            case IFunctionPointerTypeSymbol:
+            case IErrorTypeSymbol:
+                return false;
+            case IArrayTypeSymbol array:
+                return IsNameable(array.ElementType);
+            case INamedTypeSymbol named:
+                if (named.IsFileLocal)
+                    return false;
 
-        if (validHandlers.Count == 0)
+                for (var current = named; current is not null; current = current.ContainingType)
+                {
+                    if (current.DeclaredAccessibility is not
+                        (Accessibility.Public or Accessibility.Internal or Accessibility.ProtectedOrInternal))
+                    {
+                        return false;
+                    }
+                }
+
+                return named.TypeArguments.All(IsNameable);
+            default:
+                return true;
+        }
+    }
+
+    private static bool HasDispatchApi(Compilation compilation) =>
+        compilation.GetTypeByMetadataName(DispatchApiType) is { } type &&
+        !type.GetMembers(DispatchApiMember).IsEmpty;
+
+    private static string SafeNamespace(string assemblyName)
+    {
+        var builder = new StringBuilder(assemblyName.Length + 1);
+        foreach (var character in assemblyName)
+        {
+            builder.Append(char.IsLetterOrDigit(character) || character == '_' ? character : '_');
+        }
+
+        if (builder.Length == 0 || char.IsDigit(builder[0]))
+            builder.Insert(0, '_');
+
+        return builder.ToString();
+    }
+
+    private static void Execute(SourceProductionContext context, Target target, ImmutableArray<Handler> handlers)
+    {
+        // A partial class is declared more than once; it is registered once, where it first appears.
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var unique = handlers.Where(handler => seen.Add(handler.TypeName)).ToList();
+
+        if (unique.Count == 0)
             return;
 
-        var source = GenerateRegistrationExtensions(validHandlers, compilation.AssemblyName ?? "Generated");
-        context.AddSource("CQSHandlerRegistration.g.cs", SourceText.From(source, Encoding.UTF8));
+        context.AddSource("CQSHandlerRegistration.g.cs", SourceText.From(Generate(target, unique), Encoding.UTF8));
     }
 
-    private static string GenerateRegistrationExtensions(List<HandlerInfo> handlers, string assemblyName)
+    private static string Generate(Target target, List<Handler> handlers)
     {
+        var version = typeof(HandlerRegistrationGenerator).Assembly.GetName().Version?.ToString() ?? "0.0.0.0";
         var sb = new StringBuilder();
 
         sb.AppendLine("// <auto-generated />");
         sb.AppendLine("#nullable enable");
         sb.AppendLine();
-        sb.AppendLine("using Microsoft.Extensions.DependencyInjection;");
-        sb.AppendLine("using Microsoft.Extensions.DependencyInjection.Extensions;");
-        sb.AppendLine();
-
-        // Create a safe namespace name from the assembly
-        var namespaceName = assemblyName.Replace("-", "_").Replace(".", "_");
-
-        sb.AppendLine($"namespace {namespaceName}.Generated");
+        sb.AppendLine($"namespace {target.Namespace}.Generated");
         sb.AppendLine("{");
         sb.AppendLine("    /// <summary>");
         sb.AppendLine("    /// Auto-generated extension methods for registering CQS handlers");
         sb.AppendLine("    /// </summary>");
+        sb.AppendLine($"    [global::System.CodeDom.Compiler.GeneratedCode(\"eQuantic.Core.CQS.Generators\", \"{version}\")]");
         sb.AppendLine("    public static class CQSHandlerRegistrationExtensions");
         sb.AppendLine("    {");
         sb.AppendLine("        /// <summary>");
-        sb.AppendLine("        /// Registers all discovered CQS handlers from this assembly");
+        sb.AppendLine(target.HasDispatchApi
+            ? "        /// Registers every CQS handler this assembly declares, each with the dispatch the mediator uses without reflection"
+            : "        /// Registers every CQS handler this assembly declares");
         sb.AppendLine("        /// </summary>");
-        sb.AppendLine("        public static IServiceCollection AddGeneratedCQSHandlers(this IServiceCollection services)");
+        sb.AppendLine("        public static global::Microsoft.Extensions.DependencyInjection.IServiceCollection AddGeneratedCQSHandlers(");
+        sb.AppendLine("            this global::Microsoft.Extensions.DependencyInjection.IServiceCollection services)");
         sb.AppendLine("        {");
 
         foreach (var handler in handlers)
         {
-            foreach (var (interfaceType, _) in handler.Interfaces)
+            foreach (var registration in handler.Registrations)
             {
-                var isNotification = interfaceType.Contains("INotificationHandler");
-                var method = isNotification ? "AddTransient" : "TryAddTransient";
-                
-                sb.AppendLine($"            services.{method}(typeof({interfaceType}), typeof({handler.FullTypeName}));");
+                sb.Append("            ");
+                sb.Append(target.HasDispatchApi
+                    ? DispatchRegistration(handler.TypeName, registration)
+                    : PlainRegistration(handler.TypeName, registration));
+                sb.AppendLine(";");
             }
         }
 
@@ -145,8 +191,48 @@ public class HandlerRegistrationGenerator : IIncrementalGenerator
         return sb.ToString();
     }
 
-    private record HandlerInfo(
-        string FullTypeName,
-        string Namespace,
-        List<(string InterfaceType, string[] TypeArgs)> Interfaces);
+    private static string DispatchRegistration(string handler, Registration registration)
+    {
+        const string api = "global::eQuantic.Core.CQS.Extensions.ServiceCollectionExtensions";
+        var request = registration.Request;
+        var result = registration.Result;
+
+        return registration.Kind switch
+        {
+            HandlerKind.Command => $"{api}.AddCQSCommandHandler<{request}, {handler}>(services)",
+            HandlerKind.CommandWithResult => $"{api}.AddCQSCommandHandler<{request}, {result}, {handler}>(services)",
+            HandlerKind.Query => $"{api}.AddCQSQueryHandler<{request}, {result}, {handler}>(services)",
+            HandlerKind.PagedQuery => $"{api}.AddCQSPagedQueryHandler<{request}, {result}, {handler}>(services)",
+            HandlerKind.StreamQuery => $"{api}.AddCQSStreamQueryHandler<{request}, {result}, {handler}>(services)",
+            _ => $"{api}.AddCQSNotificationHandler<{request}, {handler}>(services)"
+        };
+    }
+
+    private static string PlainRegistration(string handler, Registration registration)
+    {
+        const string extensions = "global::Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions";
+        const string handlers = "global::eQuantic.Core.CQS.Abstractions.Handlers";
+        var request = registration.Request;
+        var result = registration.Result;
+
+        var service = registration.Kind switch
+        {
+            HandlerKind.Command => $"{handlers}.ICommandHandler<{request}>",
+            HandlerKind.CommandWithResult => $"{handlers}.ICommandHandler<{request}, {result}>",
+            HandlerKind.Query => $"{handlers}.IQueryHandler<{request}, {result}>",
+            HandlerKind.PagedQuery => $"{handlers}.IPagedQueryHandler<{request}, {result}>",
+            HandlerKind.StreamQuery => $"global::eQuantic.Core.CQS.Abstractions.Streaming.IStreamQueryHandler<{request}, {result}>",
+            _ => $"global::eQuantic.Core.CQS.Abstractions.Notifications.INotificationHandler<{request}>"
+        };
+
+        return registration.Kind == HandlerKind.Notification
+            ? $"{extensions}.TryAddEnumerable(services, global::Microsoft.Extensions.DependencyInjection.ServiceDescriptor.Transient<{service}, {handler}>())"
+            : $"{extensions}.TryAddTransient<{service}, {handler}>(services)";
+    }
+
+    private sealed record Target(string Namespace, bool HasDispatchApi);
+
+    private sealed record Handler(string TypeName, EquatableArray<Registration> Registrations);
+
+    private sealed record Registration(HandlerKind Kind, string Request, string? Result);
 }
