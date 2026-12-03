@@ -31,6 +31,24 @@ echo "${tag} has no GitHub release: an earlier run stopped before publishing it.
 bash "$scripts/release-verify.sh"
 
 version="${tag#v}"
+
+# The notes are read before anything is pushed, so a tag they cannot be made for stops here.
+# The section starts at "## [<version>](compare link)", or "## <version> " for a first release,
+# which has no link, and ends at the next "## " heading. The changelog goes to a file first:
+# with pipefail, an awk that stops early would fail the pipe that feeds it.
+changelog="$(mktemp)"
+notes="$(mktemp)"
+git show "${tag}:CHANGELOG.md" > "$changelog"
+awk -v version="${version}" '
+  index($0, "## [" version "]") == 1 || index($0, "## " version " ") == 1 { printing = 1; print; next }
+  printing && /^## / { exit }
+  printing { print }
+' "$changelog" > "$notes"
+if [ ! -s "$notes" ]; then
+  echo "CHANGELOG.md at ${tag} has no section for ${version}, so its release would have no notes." >&2
+  exit 1
+fi
+
 tree="$(mktemp -d)"
 trap 'git worktree remove --force "$tree" >/dev/null 2>&1 || true' EXIT
 git worktree add --detach "$tree" "$tag"
@@ -41,19 +59,12 @@ git worktree add --detach "$tree" "$tag"
   bash "$scripts/release-publish.sh"
 )
 
-notes="$(mktemp)"
-awk -v heading="## [${version}]" '
-  index($0, heading) == 1 { printing = 1; print; next }
-  printing && /^## \[/ { exit }
-  printing { print }
-' "$tree/CHANGELOG.md" > "$notes"
-if [ ! -s "$notes" ]; then
-  echo "CHANGELOG.md at ${tag} has no section for ${version}, so its release has no notes." >&2
-  exit 1
-fi
-
 shopt -s nullglob
 assets=("$tree"/artifacts/packages/*.nupkg "$tree"/artifacts/packages/*.snupkg)
+if [ "${#assets[@]}" -eq 0 ]; then
+  echo "Packing ${tag} left no package to attach to its release." >&2
+  exit 1
+fi
 gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$tag" \
   --notes-file "$notes" "${assets[@]}"
 echo "${tag} is complete: published and released."
