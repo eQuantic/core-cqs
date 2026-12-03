@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.1.0](https://github.com/eQuantic/core-cqs/compare/v3.0.0...v3.1.0) (2026-12-03)
+
+### Features
+
+* the mediator dispatches without reflection, so a Native AOT host can use it ([#7](https://github.com/eQuantic/core-cqs/issues/7)) ([6ebeb4c](https://github.com/eQuantic/core-cqs/commit/6ebeb4c7f11e84943694d21416340eead7ad5af9))
+
 ## [3.0.0](https://github.com/eQuantic/core-cqs/compare/v2.5.0...v3.0.0) (2026-07-25)
 
 ### ⚠ BREAKING CHANGES
