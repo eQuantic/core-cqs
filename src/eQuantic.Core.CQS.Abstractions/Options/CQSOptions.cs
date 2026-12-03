@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -108,7 +109,7 @@ public class CQSOptions
     /// Events will be published to external message brokers (Azure, AWS, RabbitMQ, Kafka, etc.)
     /// </summary>
     /// <typeparam name="TPublisher">The external publisher type.</typeparam>
-    public CQSOptions UseExternalPublisher<TPublisher>()
+    public CQSOptions UseExternalPublisher<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TPublisher>()
         where TPublisher : class, eQuantic.Core.Eventing.IExternalEventPublisher
     {
         Services.AddSingleton<eQuantic.Core.Eventing.IExternalEventPublisher, TPublisher>();
@@ -120,7 +121,7 @@ public class CQSOptions
     /// Events from external message brokers will be dispatched to local notification handlers.
     /// </summary>
     /// <typeparam name="TSubscriber">The external subscriber type.</typeparam>
-    public CQSOptions UseExternalSubscriber<TSubscriber>()
+    public CQSOptions UseExternalSubscriber<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TSubscriber>()
         where TSubscriber : class, eQuantic.Core.Eventing.IExternalEventSubscriber
     {
         Services.AddSingleton<eQuantic.Core.Eventing.IExternalEventSubscriber, TSubscriber>();
