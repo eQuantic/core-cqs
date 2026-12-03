@@ -35,6 +35,14 @@
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
   </PropertyGroup>
 
+  <!-- Native AOT: the trim and AOT analyzers run on every target that supports them, and what they
+       find fails the build. The mediator's reflection dispatch and assembly scanning are annotated,
+       so a host that publishes with Native AOT is told at compile time when it uses them. -->
+  <PropertyGroup Condition="$([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net8.0'))">
+    <IsAotCompatible>true</IsAotCompatible>
+    <WarningsAsErrors>$(WarningsAsErrors);IL2026;IL2046;IL2050;IL2055;IL2057;IL2058;IL2059;IL2060;IL2062;IL2065;IL2067;IL2068;IL2069;IL2070;IL2071;IL2072;IL2073;IL2074;IL2075;IL2076;IL2077;IL2080;IL2087;IL2088;IL2089;IL2090;IL2091;IL2092;IL2093;IL2094;IL2095;IL2096;IL2111;IL3050;IL3051</WarningsAsErrors>
+  </PropertyGroup>
+
   <!-- Common packages -->
   <ItemGroup>
     <PackageReference Include="Microsoft.SourceLink.GitHub" Version="10.0.103" PrivateAssets="All" />
@@ -65,6 +73,10 @@
 
   <ItemGroup>
     <ProjectReference Include="..\eQuantic.Core.CQS.Abstractions\eQuantic.Core.CQS.Abstractions.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="eQuantic.Core.CQS.Tests" />
   </ItemGroup>
 
 </Project>

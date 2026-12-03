@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using eQuantic.Core.CQS.Abstractions.Outbox;
 
@@ -8,13 +9,23 @@ namespace eQuantic.Core.CQS.Outbox;
 /// </summary>
 public class Outbox : IOutbox
 {
+    private const string SerializationMessage =
+        "Outbox serializes each message with System.Text.Json's reflection-based serializer, which trimming " +
+        "and Native AOT do not support.";
+
     private readonly IOutboxRepository _repository;
 
+    [RequiresUnreferencedCode(SerializationMessage)]
+    [RequiresDynamicCode(SerializationMessage)]
     public Outbox(IOutboxRepository repository)
     {
         _repository = repository;
     }
 
+    [UnconditionalSuppressMessage("Trimming", "IL2026",
+        Justification = "The constructor carries the requirement, so no instance exists without it.")]
+    [UnconditionalSuppressMessage("AotAnalysis", "IL3050",
+        Justification = "The constructor carries the requirement, so no instance exists without it.")]
     public async Task Enqueue<T>(
         T message,
         string? correlationId = null,

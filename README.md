@@ -16,7 +16,8 @@ A modern, high-performance CQS/CQRS framework for .NET with pipeline behaviors, 
 - ✅ **Outbox Pattern** - Reliable message publishing
 - ✅ **Job Scheduling** - Deferred command execution
 - ✅ **Paged Queries** - Built-in pagination support
-- ✅ **Modern .NET** - Targets .NET 6, 8, and 9
+- ✅ **Modern .NET** - Targets .NET 6, 8, and 10
+- ✅ **Native AOT** - Generated registration dispatches without reflection
 
 ## Packages
 
@@ -120,6 +121,50 @@ public class UsersController : ControllerBase
         => await _mediator.ExecuteAsync(new GetUserByIdQuery(id));
 }
 ```
+
+## Native AOT
+
+`AddCQS` finds handlers by scanning assemblies and dispatches them by reflection, which a trimmed or
+Native AOT host cannot do. It is annotated `[RequiresUnreferencedCode]` and `[RequiresDynamicCode]`, so
+such a host is told at compile time. Those hosts register their handlers instead.
+
+Add the generator to the project that declares the handlers:
+
+```bash
+dotnet add package eQuantic.Core.CQS.Generators
+```
+
+It writes `AddGeneratedCQSHandlers()`, which registers every handler the project declares, each with
+the dispatch the mediator uses without reflection. The method lives in the namespace
+`<assembly name, dots and dashes as underscores>.Generated`:
+
+```csharp
+using MyApp_Application.Generated;
+
+services.AddCQSCore()                // the mediator, the publisher and the options; scans nothing
+    .AddGeneratedCQSHandlers();
+```
+
+A handler can also be registered by hand, with the same dispatch:
+
+```csharp
+services.AddCQSQueryHandler<GetUserByIdQuery, UserDto, GetUserByIdHandler>();
+// AddCQSCommandHandler, AddCQSPagedQueryHandler, AddCQSStreamQueryHandler, AddCQSNotificationHandler
+```
+
+Under Native AOT a request whose handler was registered neither way is refused with an error that
+names it. What the generator leaves to you:
+
+- **Pipeline behaviors.** Register them yourself, closed over the request
+  (`services.AddTransient<IPipelineBehavior<CreateUser, Guid>, AuditBehavior>()`).
+- **`UsePreProcessor` and `UsePostProcessor`.** They register open generic behaviors, which Native AOT
+  closes only over reference types: a request or a result that is a value type (a `record struct`,
+  `ICommand<int>`) fails to resolve them.
+- **The outbox.** `Outbox` serializes messages with System.Text.Json's reflection-based serializer, and
+  its constructor says so.
+
+The repository's AOT smoke app (`tests/eQuantic.Core.CQS.AotSmoke`) is published with Native AOT in CI,
+with every warning an error, and sends each kind of request through the mediator.
 
 ## Advanced Features
 
