@@ -27,6 +27,9 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\eQuantic.Core.CQS\eQuantic.Core.CQS.csproj" />
     <ProjectReference Include="..\..\src\eQuantic.Core.CQS.Abstractions\eQuantic.Core.CQS.Abstractions.csproj" />
+    <!-- The generator writes AddGeneratedCQSHandlers() for this assembly's handlers, as it does for a consumer. -->
+    <ProjectReference Include="..\..\src\eQuantic.Core.CQS.Generators\eQuantic.Core.CQS.Generators.csproj"
+                      OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
 </Project>

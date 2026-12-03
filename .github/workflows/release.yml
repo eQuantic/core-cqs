@@ -41,9 +41,42 @@ jobs:
       - name: Test
         run: dotnet test eQuantic.Core.CQS.sln -c Release --no-build --logger "console;verbosity=minimal"
 
+  aot-smoke:
+    name: Native AOT smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            6.0.x
+            8.0.x
+            10.0.x
+      - name: Native toolchain
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq clang zlib1g-dev
+      - name: Publish with Native AOT, every warning an error
+        run: dotnet publish tests/eQuantic.Core.CQS.AotSmoke/eQuantic.Core.CQS.AotSmoke.csproj -c Release -o artifacts/aot-smoke
+      - name: Every kind of request answers through the mediator
+        run: ./artifacts/aot-smoke/eQuantic.Core.CQS.AotSmoke
+      - name: Registering by assembly scanning fails the publish
+        run: |
+          if dotnet publish tests/eQuantic.Core.CQS.AotSmoke/eQuantic.Core.CQS.AotSmoke.csproj -c Release \
+               -p:SmokeRegistration=Scan -o artifacts/aot-smoke-scan > scan.log 2>&1; then
+            cat scan.log
+            echo "::error::The smoke app published with assembly scanning: AddCQS lost its AOT annotations."
+            exit 1
+          fi
+          if ! grep -qF "IL3050: Using member 'eQuantic.Core.CQS.Extensions.ServiceCollectionExtensions.AddCQS(" scan.log; then
+            cat scan.log
+            echo "::error::The publish with assembly scanning failed, but not because AddCQS is annotated."
+            exit 1
+          fi
+          echo "Assembly scanning is refused at publish, as it should be."
+
   release:
     name: Semantic release
-    needs: test
+    needs: [test, aot-smoke]
     runs-on: ubuntu-latest
     environment: nuget
     permissions:
