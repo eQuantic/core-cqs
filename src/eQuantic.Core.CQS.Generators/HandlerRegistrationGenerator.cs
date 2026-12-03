@@ -98,19 +98,20 @@ public class HandlerRegistrationGenerator : IIncrementalGenerator
             case IArrayTypeSymbol array:
                 return IsNameable(array.ElementType);
             case INamedTypeSymbol named:
-                if (named.IsFileLocal)
-                    return false;
-
+                // Every enclosing type counts: a type nested in a file-local, private or generic one is
+                // named through it.
                 for (var current = named; current is not null; current = current.ContainingType)
                 {
-                    if (current.DeclaredAccessibility is not
-                        (Accessibility.Public or Accessibility.Internal or Accessibility.ProtectedOrInternal))
+                    if (current.IsFileLocal ||
+                        current.DeclaredAccessibility is not
+                            (Accessibility.Public or Accessibility.Internal or Accessibility.ProtectedOrInternal) ||
+                        !current.TypeArguments.All(IsNameable))
                     {
                         return false;
                     }
                 }
 
-                return named.TypeArguments.All(IsNameable);
+                return true;
             default:
                 return true;
         }

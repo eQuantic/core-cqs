@@ -149,3 +149,12 @@ file sealed class GeneratedFileLocalHandler : ICommandHandler<GeneratedCommand>
 {
     public Task Execute(GeneratedCommand command, CancellationToken cancellationToken) => Task.CompletedTask;
 }
+
+// Nested in a file-local class: named through it, so as unnameable as the class itself.
+file static class GeneratedFileLocalContainer
+{
+    public sealed class NestedHandler : ICommandHandler<GeneratedCommand>
+    {
+        public Task Execute(GeneratedCommand command, CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+}
